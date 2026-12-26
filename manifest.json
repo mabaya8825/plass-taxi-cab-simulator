@@ -1,1 +1,17 @@
-{"name":"PLASS Taxi Cab Simulator","short_name":"PLASS Taxi","start_url":"./","scope":"./","display":"standalone","background_color":"#f5f7f4","theme_color":"#315d49","icons":[{"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any"}]}
+{
+  "name": "PLASS Taxi Cab Simulator",
+  "short_name": "PLASS Taxi",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f5f7f4",
+  "theme_color": "#335749",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
