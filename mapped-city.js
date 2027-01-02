@@ -1,16 +1,7 @@
-/* PLASS Taxi: offline Sacramento road network and vector map.
+/* PLASS Taxi: offline mapped city road networks and vector maps.
    Geometry: OpenStreetMap contributors (ODbL), from PLASS World Driving Simulator.
    The graph honors stored one-way street directions; traffic and fares are simulated. */
 'use strict';
-const POI_CATALOG=[
- ['California State Capitol Park','Capitol Park',38.576044,-121.49132],
- ['Golden 1 Center','Golden 1 Center',38.580342,-121.499583],
- ['Old Sacramento Waterfront','Old Sacramento',38.581112,-121.506668],
- ['Crocker Art Museum','Crocker Museum',38.577101,-121.50599],
- ['Cathedral of the Blessed Sacrament','Cathedral',38.579048,-121.492071],
- ['Memorial Auditorium','Memorial Auditorium',38.578927,-121.48563],
- ['Sacramento Convention Center','Convention Center',38.578196,-121.488371]
-];
 const MILES=1609.344,ROAD_MPH=[36,27,23,19,12],CAR_COLORS=['#fff','#f4b938','#1d9b66','#3189c6','#9565c4'];
 class MinHeap{
  constructor(){this.a=[]}
@@ -19,8 +10,8 @@ class MinHeap{
  get length(){return this.a.length}
 }
 class MappedCity{
- constructor(data){
-  this.data=data;this.nodes=data.nodes;this.graph=data.nodes.map(()=>[]);this.reverse=data.nodes.map(()=>[]);this.trees=new Map();this.spawns=[];this.edgeMap=new Map();
+ constructor(data,config){
+  this.config=config;this.data=data;this.nodes=data.nodes;this.graph=data.nodes.map(()=>[]);this.reverse=data.nodes.map(()=>[]);this.trees=new Map();this.spawns=[];this.edgeMap=new Map();
   for(const [ids,name,w,one,type] of data.roads)for(let i=1;i<ids.length;i++){
    const u=ids[i-1],v=ids[i];if(u===v)continue;
    const length=Math.hypot(this.nodes[u][0]-this.nodes[v][0],this.nodes[u][1]-this.nodes[v][1]);if(length<0.01)continue;
@@ -29,12 +20,14 @@ class MappedCity{
   }
   this.connected=this.mainComponent();this.spawns=[...this.connected].filter(i=>this.graph[i].some(e=>e.type<4&&this.connected.has(e.v)));
   if(this.spawns.length<20)throw Error('Mapped street network incomplete.');
-  this.places=POI_CATALOG.map(([name,short,lat,lon])=>{
+  this.places=config.destinations.map(([name,lat,lon])=>{
    let x=(lon-data.origin[0])*111320*Math.cos(data.origin[1]*Math.PI/180),y=(data.origin[1]-lat)*111320;
-   let node=this.nearest(x,y);return {...this.point(node),name,short,lat,lon}
+   let node=this.nearest(x,y),point=this.point(node);return {...point,name,lat,lon,snapMeters:Math.hypot(point.x-x,point.y-y)}
   });
-  this.garage={...this.point(this.nearest(-510,480)),name:'Simulated service hub'};
-  this.fuelStation={...this.point(this.nearest(450,430)),name:'Simulated refueling hub'};
+  if(this.places.length<2||new Set(this.places.map(p=>p.node)).size!==this.places.length||this.places.some(p=>p.snapMeters>300))throw Error('Mapped destinations are not connected to nearby streets.');
+  let [x0,y0,x1,y1]=data.bounds;
+  this.garage={...this.point(this.nearest(config.id==='sacramento'?-510:x0+(x1-x0)*.25,config.id==='sacramento'?480:y0+(y1-y0)*.75)),name:'Simulated service hub'};
+  this.fuelStation={...this.point(this.nearest(config.id==='sacramento'?450:x0+(x1-x0)*.75,config.id==='sacramento'?430:y0+(y1-y0)*.75)),name:'Simulated refueling hub'};
  }
  mainComponent(){
   const n=this.nodes.length,seen=new Uint8Array(n),order=[];
@@ -67,24 +60,25 @@ class MappedCity{
  }
  remaining(a){return [[a.x,a.y],...(a.route||[]).slice(a.cursor||0).map(i=>this.nodes[i])]}
 }
-async function loadMappedCity(){
- const response=await fetch('./sacramento-streets.json.gz');if(!response.ok)throw Error('Sacramento street data unavailable ('+response.status+')');
+async function loadMappedCity(config){
+ const response=await fetch('./'+config.file);if(!response.ok)throw Error(config.name+' street data unavailable ('+response.status+')');
  const buf=await response.arrayBuffer();const raw=new Uint8Array(buf)[0]===31?await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text():new TextDecoder().decode(buf);
- return new MappedCity(JSON.parse(raw));
+ return new MappedCity(JSON.parse(raw),config);
 }
 class CityMap{
  constructor(canvas,city){
-  this.el=canvas;this.c=canvas.getContext('2d');this.city=city;this.base=document.createElement('canvas');this.base.width=canvas.width;this.base.height=canvas.height;this.zoom=1;this.cx=0;this.cy=0;this.dirty=true;this.drag=null;this.wasDragged=false;this.onSelect=null;
+  this.el=canvas;this.c=canvas.getContext('2d');this.city=city;this.base=document.createElement('canvas');this.base.width=canvas.width;this.base.height=canvas.height;this.zoom=1;this.cx=0;this.cy=0;this.dirty=true;this.drag=null;this.wasDragged=false;this.onSelect=null;this.events=new AbortController();const eventOptions={signal:this.events.signal};
   this.roadLabels=new Map();
   for(let [ids,name,w,one,type] of city.data.roads){if(!name||type>3||/Alley|Ramp|Freeway/.test(name))continue;for(let i=1;i<ids.length;i++){let a=city.nodes[ids[i-1]],b=city.nodes[ids[i]],d=Math.hypot(a[0]-b[0],a[1]-b[1]),old=this.roadLabels.get(name);if(!old||d>old.d)this.roadLabels.set(name,{a,b,d,type})}}
   const pointer=e=>({x:(e.clientX-canvas.getBoundingClientRect().left)*canvas.width/canvas.getBoundingClientRect().width,y:(e.clientY-canvas.getBoundingClientRect().top)*canvas.height/canvas.getBoundingClientRect().height});
-  canvas.addEventListener('pointerdown',e=>{this.drag={...pointer(e),cx:this.cx,cy:this.cy};this.wasDragged=false;canvas.setPointerCapture?.(e.pointerId)});
-  canvas.addEventListener('pointermove',e=>{if(!this.drag)return;let p=pointer(e),dx=p.x-this.drag.x,dy=p.y-this.drag.y;if(Math.hypot(dx,dy)>4)this.wasDragged=true;if(this.wasDragged){this.cx=this.drag.cx-dx/this.scale;this.cy=this.drag.cy-dy/this.scale;this.clamp();this.dirty=true}});
-  canvas.addEventListener('pointerup',e=>{if(this.drag&&!this.wasDragged)this.onSelect?.(this.toWorld(pointer(e)));this.drag=null});
-  canvas.addEventListener('pointercancel',()=>this.drag=null);
-  canvas.addEventListener('wheel',e=>{e.preventDefault();this.changeZoom(e.deltaY<0?1.2:1/1.2)},{passive:false});
+  canvas.addEventListener('pointerdown',e=>{this.drag={...pointer(e),cx:this.cx,cy:this.cy};this.wasDragged=false;canvas.setPointerCapture?.(e.pointerId)},eventOptions);
+  canvas.addEventListener('pointermove',e=>{if(!this.drag)return;let p=pointer(e),dx=p.x-this.drag.x,dy=p.y-this.drag.y;if(Math.hypot(dx,dy)>4)this.wasDragged=true;if(this.wasDragged){this.cx=this.drag.cx-dx/this.scale;this.cy=this.drag.cy-dy/this.scale;this.clamp();this.dirty=true}},eventOptions);
+  canvas.addEventListener('pointerup',e=>{if(this.drag&&!this.wasDragged)this.onSelect?.(this.toWorld(pointer(e)));this.drag=null},eventOptions);
+  canvas.addEventListener('pointercancel',()=>this.drag=null,eventOptions);
+  canvas.addEventListener('wheel',e=>{e.preventDefault();this.changeZoom(e.deltaY<0?1.2:1/1.2)},{passive:false,signal:this.events.signal});
   this.fit();
  }
+ destroy(){this.events.abort();this.onSelect=null}
  resize(){let w=Math.round(this.el.clientWidth||0);if(w<100||w===this.el.width)return;let h=Math.round(w*760/960);this.el.width=w;this.el.height=h;this.base.width=w;this.base.height=h;this.dirty=true}
  get scale(){let [x0,y0,x1,y1]=this.city.data.bounds;return Math.min((this.el.width-34)/(x1-x0),(this.el.height-34)/(y1-y0))*this.zoom}
  clamp(){let [x0,y0,x1,y1]=this.city.data.bounds;this.cx=Math.max(x0,Math.min(x1,this.cx));this.cy=Math.max(y0,Math.min(y1,this.cy))}
